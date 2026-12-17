@@ -1,0 +1,66 @@
+name: CI
+
+# run-tests.sh (check, verify, fmt --check over every feature) and the vector
+# oracles, which need no server. The PostgreSQL live oracles need
+# examples/test-server.sh and are not run here.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # The tuonelang commit the `tuo` binary is built from. It tracks main, as
+  # local development does; set a SHA here to pin it.
+  TUONELANG_REF: main
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # tuonelang publishes no release binaries, so build `tuo` from source.
+      # Its Cargo.lock keys the build cache.
+      - uses: actions/checkout@v7
+        with:
+          repository: FistOfTheNorthStar/tuonelang
+          ref: ${{ env.TUONELANG_REF }}
+          path: .tuonelang
+
+      # tuo-cli links the LLVM 23 release backend unconditionally; install it
+      # the way tuonelang's own CI does (Ubuntu's archive has no LLVM 23).
+      - name: Install LLVM 23
+        run: |
+          wget -qO llvm.sh https://apt.llvm.org/llvm.sh
+          sudo bash llvm.sh 23
+          sudo apt-get install -y llvm-23-dev libpolly-23-dev libzstd-dev
+          echo "LLVM_SYS_231_PREFIX=$(llvm-config-23 --prefix)" >> "$GITHUB_ENV"
+
+      - name: Install Rust (stable)
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .tuonelang
+
+      - name: Build tuo
+        working-directory: .tuonelang
+        run: |
+          cargo build --release --locked -p tuo-cli
+          echo "TUO=$PWD/target/release/tuo" >> "$GITHUB_ENV"
+
+      - name: Tests
+        run: ./run-tests.sh
+
+      # The vector store's live oracles write to /tmp and need no server.
+      - name: Vector live oracles
+        run: ./run-tests.sh --vector --live
